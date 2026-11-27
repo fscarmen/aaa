@@ -6485,7 +6485,7 @@ export_list() {
   $CLASH_SNELL
 "
 
-  echo -n $'proxies:\n'"$(_sb_reorder_chunks "${CLASH_SUBSCRIBE#proxies:}" clash "$SB_CLASH_NODE_IDS" | sed 's/^[[:space:]]*//')" | sed -E '/^[ ]*#|^--/d' | sed '/^$/d' > ${SUB_OUT_DIR}/proxies
+  echo -n $'proxies:\n'"$(_sb_reorder_chunks "${CLASH_SUBSCRIBE#proxies:}" clash "$SB_CLASH_NODE_IDS")" | sed -E '/^[ ]*#|^--/d' | sed '/^$/d' > ${SUB_OUT_DIR}/proxies
 
   # 后台生成 clash 订阅配置文件
   {
