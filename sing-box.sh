@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # 当前脚本版本号
-VERSION='v1.3.31 (2026.11.27)'
+VERSION='v1.3.31 (2026.11.30)'
 
 # Github 反代加速代理
 GITHUB_PROXY=('https://ghproxy.lvedong.eu.org/' 'https://accel.cloudflare.nyc.mn/')
@@ -20,9 +20,9 @@ TLS_SERVER_DEFAULT=addons.mozilla.org
 PROTOCOL_LIST=("XTLS + reality" "hysteria2" "tuic" "ShadowTLS" "shadowsocks" "trojan" "vmess + ws" "vless + ws + tls" "H2 + reality" "gRPC + reality" "AnyTLS" "naive" "Snell v6")
 NODE_TAG=("xtls-reality" "hysteria2" "tuic" "ShadowTLS" "shadowsocks" "trojan" "vmess-ws" "vless-ws-tls" "h2-reality" "grpc-reality" "anytls" "naive" "snell-v6")
 CONSECUTIVE_PORTS=${#PROTOCOL_LIST[@]}
-CDN_DOMAIN=("skk.moe" "ip.sb" "time.is" "cfip.xxxxxxxx.tk" "bestcf.top" "cdn.2020111.xyz" "xn--b6gac.eu.org" "cf.090227.xyz")
+CDN_DOMAIN=("openai.com" "staticdelivery.nexusmods.com" "www.shopify.com" "cdn.204910.best" "xin.usfox.qzz.io" "saas.sin.fan" "nrt.xxxxxxxx.nyc.mn" "cf.877771.xyz" "nrtcfdns.zone.id" "cloudflare-ip.mofashi.ltd")
 SUBSCRIBE_TEMPLATE="https://raw.githubusercontent.com/fscarmen/client_template/main"
-DEFAULT_NEWEST_VERSION='1.15.0-alpha.13'
+DEFAULT_NEWEST_VERSION='1.15.0-alpha.15'
 IP_API_NODES=('https://ip.cloudflare.now.cc' 'https://ip.cloudflare.nyc.mn')
 FINGER_PRINT='chrome'
 STEP_NUM=0      # 当前步骤编号（安装流程中动态递增）
@@ -613,7 +613,7 @@ check_chatgpt() {
   local CHECK_STACK=$1
   local UA_BROWSER="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
   local UA_SEC_CH_UA='"Google Chrome";v="125", "Chromium";v="125", "Not.A/Brand";v="24"'
-  wget --help | grep -q '\-\-ciphers' && local IS_CIPHERS=is_ciphers
+  wget --help | grep -qe '--ciphers' && local IS_CIPHERS=is_ciphers
 
   # 首先检查API访问
   local CHECK_RESULT1=$(wget --timeout=2 --tries=2 --retry-connrefused --waitretry=5 ${CHECK_STACK} -qO- --content-on-error --header='authority: api.openai.com' --header='accept: */*' --header='accept-language: en-US,en;q=0.9' --header='authorization: Bearer null' --header='content-type: application/json' --header='origin: https://platform.openai.com' --header='referer: https://platform.openai.com/' --header="sec-ch-ua: ${UA_SEC_CH_UA}" --header='sec-ch-ua-mobile: ?0' --header='sec-ch-ua-platform: "Windows"' --header='sec-fetch-dest: empty' --header='sec-fetch-mode: cors' --header='sec-fetch-site: same-site' --user-agent="${UA_BROWSER}" 'https://api.openai.com/compliance/cookie_requirements')
@@ -687,6 +687,12 @@ parse_host_port() {
   if [[ "$INPUT_VALUE" =~ ^\[([^][]+)\]:([0-9]{1,5})$ ]]; then
     HOST_VALUE="${BASH_REMATCH[1]}"
     PORT_VALUE="${BASH_REMATCH[2]}"
+  elif [[ "$INPUT_VALUE" =~ ^\[([^][]+)\]$ ]]; then
+    # [IPv6] 无端口：剥方括号取纯地址，端口用默认值。
+    # mihomo 的 server 字段不允许 []（YAML 会把 [x] 解析成数组，且 Go JoinHostPort 会对含 : 的 host 再包一层），
+    # 方括号仅在 URI host（vless://...@[IPv6]:port）中由 format_uri_host 补回。
+    HOST_VALUE="${BASH_REMATCH[1]}"
+    PORT_VALUE="$DEFAULT_PORT"
   elif [[ "$INPUT_VALUE" =~ ^([^:]+):([0-9]{1,5})$ ]] && [[ "${BASH_REMATCH[1]}" != *:* ]]; then
     HOST_VALUE="${BASH_REMATCH[1]}"
     PORT_VALUE="${BASH_REMATCH[2]}"
@@ -1875,10 +1881,9 @@ custom_route_add() {
 
   info " $(text 157) "
   cmd_systemctl reload sing-box
-  sleep 2
-  cmd_systemctl status sing-box &>/dev/null && \
+  wait_service_active sing-box 10 && \
     info "\n Sing-box $(text 28) $(text 37) \n" || \
-    warning "\n Sing-box $(text 27) $(text 38) \n"
+    warning "\n Sing-box $(text 28) $(text 38) \n"
 }
 
 # 将逗号分隔输入转为数组：支持半角/全角逗号、顿号、分号、竖线；不使用 IFS
@@ -2015,10 +2020,9 @@ custom_route_delete() {
 
   info " $(text 160) "
   cmd_systemctl reload sing-box
-  sleep 2
-  cmd_systemctl status sing-box &>/dev/null && \
+  wait_service_active sing-box 10 && \
     info "\n Sing-box $(text 28) $(text 37) \n" || \
-    warning "\n Sing-box $(text 27) $(text 38) \n"
+    warning "\n Sing-box $(text 28) $(text 38) \n"
 }
 
 # 自定义路由规则子菜单
@@ -2386,6 +2390,20 @@ service_is_active() {
   esac
 }
 
+# 等待服务真正进入 running 状态，最多 $2 秒（默认 10）。
+# cloudflared / sing-box 是 Type=simple + Restart=on-failure，启动后立刻退出会进入
+# activating (auto-restart)，此时 is-active 返回非 0。固定 sleep 2 + 单次判定会把这种情况
+# 误报成启动失败，这里改为轮询直到 running 或超时。
+wait_service_active() {
+  local APP="$1" _timeout="${2:-10}" _elapsed=0
+  while ! service_is_active "$APP"; do
+    [ "$_elapsed" -ge "$_timeout" ] && return 1
+    sleep 1
+    (( _elapsed++ )) || true
+  done
+  return 0
+}
+
 # Argo 状态的唯一探测入口：安装状态、运行状态和隧道类型只在这里读取。
 detect_argo_service() {
   ARGO_INSTALLED=false
@@ -2405,11 +2423,11 @@ detect_argo_service() {
   else
     ARGO_CONTENT=$(grep '^ExecStart' "${ARGO_DAEMON_FILE}" 2>/dev/null)
   fi
-  if grep -q '\--token' <<< "$ARGO_CONTENT"; then
+  if grep -qe '--token' <<< "$ARGO_CONTENT"; then
     ARGO_TYPE=is_token_argo
-  elif grep -q '\--config' <<< "$ARGO_CONTENT"; then
+  elif grep -qe '--config' <<< "$ARGO_CONTENT"; then
     ARGO_TYPE=is_json_argo
-  elif grep -q '\--url' <<< "$ARGO_CONTENT"; then
+  elif grep -qe '--url' <<< "$ARGO_CONTENT"; then
     ARGO_TYPE=is_quicktunnel_argo
   fi
 
@@ -2584,8 +2602,25 @@ nginx_run() {
 }
 
 nginx_stop() {
-  local NGINX_PID=$(ps -eo pid,args | awk -v work_dir="$WORK_DIR" '$0~(work_dir"/nginx.conf"){print $1;exit}')
-  ss -nltp | sed -n "/pid=$NGINX_PID,/ s/,/ /gp" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u | xargs kill -9 >/dev/null 2>&1
+  local _NGINX_PID='' _CMDLINE=''
+  # 1) pidfile 优先：read/kill 均为 builtin，正常路径 0 fork，
+  #    避免进程数吃紧（如 LXC pids.max 偏小）时 ss/ps 多级管道撞 fork: retry。
+  IFS= read -r _NGINX_PID < /var/run/nginx.pid 2>/dev/null
+  if [[ "$_NGINX_PID" =~ ^[0-9]+$ ]]; then
+    # 校验确属本脚本实例（nginx 会改写 argv title），避免误杀同机其他 nginx
+    IFS= read -r -d '' _CMDLINE < "/proc/${_NGINX_PID}/cmdline" 2>/dev/null
+    [[ "$_CMDLINE" == *"${WORK_DIR}/nginx.conf"* ]] || _NGINX_PID=''
+  else
+    _NGINX_PID=''
+  fi
+  # 2) pidfile 缺失或不属于本实例时才 fork 扫描兜底
+  [ -n "$_NGINX_PID" ] || _NGINX_PID=$(ps -eo pid,args | awk -v p="${WORK_DIR}/nginx.conf" '$0 ~ p && /nginx: master/ {print $1; exit}')
+  [[ "$_NGINX_PID" =~ ^[0-9]+$ ]] || return 0
+  # TERM 让 master 自己回收 worker，无需逐个 kill -9，省掉枚举 worker 的额外进程
+  kill -TERM "$_NGINX_PID" 2>/dev/null
+  sleep 0.2
+  kill -0 "$_NGINX_PID" 2>/dev/null && kill -KILL "$_NGINX_PID" 2>/dev/null
+  return 0
 }
 
 # 让 nginx 进程与最终配置状态保持一致：需要则启动/热重载，不需要则停止
@@ -4167,7 +4202,6 @@ EOF
   rm -f ${WORK_DIR}/cert/cert.conf
 }
 
-# Nginx 配置文件
 # ==================== 动态订阅（按请求 Host 实时渲染） ====================
 # 设计原则：动态请求只读模板 + 写 stdout，绝不改写 list / 静态订阅 / 服务端配置。
 # 模板由 export_list(dynamic_template) 生成，直连节点地址写成三种占位符。
@@ -4190,7 +4224,7 @@ dynamic_fixed_domain() {
   [ -s "${ARGO_DAEMON_FILE}" ] && DAEMON_CONTENT=$(cat "${ARGO_DAEMON_FILE}" 2>/dev/null)
 
   # cloudflared --url 是临时隧道，域名会随进程变化，不能作为固定隧道 Host。
-  grep -q -- '--url' <<< "$DAEMON_CONTENT" && return 0
+  grep -qe '--url' <<< "$DAEMON_CONTENT" && return 0
 
   # Token / API 模式通常没有 tunnel.yml，ARGO_DOMAIN 是安装时保存的固定域名。
   if [ -n "$ARGO_DOMAIN" ] && [[ "$ARGO_DOMAIN" != *trycloudflare.com* ]]; then
@@ -4549,8 +4583,27 @@ export_nginx_conf_file() {
     ${PACKAGE_INSTALL[int]} nginx >/dev/null 2>&1
   fi
 
+  # worker 数量：`auto` 在 LXC 等容器里按宿主核数开出几十个进程，卸载/重启瞬间容易撞 fork EAGAIN。
+  # 这里按容器实际核数封顶；NGINX_WORKERS 可显式覆盖。订阅渲染负载很低，2-4 个足够。
+  local nginx_workers='' nginx_cap=4 nginx_pids_max=''
+  if [[ "${NGINX_WORKERS:-}" =~ ^[1-9][0-9]*$ ]]; then
+    nginx_workers=$NGINX_WORKERS
+  else
+    # cgroup v2 → v1 依次探测；`max`/缺失（无限制）时不额外收紧
+    if [ -r /sys/fs/cgroup/pids.max ]; then
+      IFS= read -r nginx_pids_max < /sys/fs/cgroup/pids.max
+    elif [ -r /sys/fs/cgroup/pids/pids.max ]; then
+      IFS= read -r nginx_pids_max < /sys/fs/cgroup/pids/pids.max
+    fi
+    [[ "$nginx_pids_max" =~ ^[0-9]+$ ]] && [ "$nginx_pids_max" -lt 256 ] && nginx_cap=2
+    nginx_workers=$(nproc 2>/dev/null)
+    [[ "$nginx_workers" =~ ^[0-9]+$ ]] || nginx_workers=2
+    [ "$nginx_workers" -gt "$nginx_cap" ] && nginx_workers=$nginx_cap
+    [ "$nginx_workers" -lt 1 ] && nginx_workers=1
+  fi
+
   NGINX_CONF="user  root;
-worker_processes  auto;
+worker_processes  ${nginx_workers};
 
 error_log  /dev/null;
 pid        /var/run/nginx.pid;
@@ -5956,12 +6009,12 @@ fetch_nodes_value() {
   [ -s ${WORK_DIR}/conf/*_${NODE_TAG[5]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[5]}_inbounds.json) && NODE_NAME[16]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[5]}.*/\1/p" <<< "$JSON") && PORT_TROJAN=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && TROJAN_PASSWORD=$(awk -F '"' '/"password"/{print $4}' <<< "$JSON")
 
   # 获取 vmess + ws key-value
-  [ -s ${WORK_DIR}/conf/*_${NODE_TAG[6]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[6]}_inbounds.json) && NODE_NAME[17]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[6]}.*/\1/p" <<< "$JSON") && PORT_VMESS_WS=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && UUID[17]=$(awk -F '"' '/"uuid"/{print $4}' <<< "$JSON") && VMESS_WS_PATH=$(sed -n 's#.*"path":"/\(.*\)",#\1#p' <<< "$JSON") && WS_SERVER_IP[17]=$(awk  -F '"' '/"WS_SERVER_IP_SHOW"/{print $4}' <<< "$JSON") && CDN[17]=$(awk  -F '"' '/"CDN"/{print $4}' <<< "$JSON") && CDN_PORT[17]=$(awk  -F '"' '/"CDN_PORT"/{print $4}' <<< "$JSON") && [ "$IS_ARGO" = 'is_argo' ] && ARGO_DOMAIN=$(awk  -F '"' '/"VMESS_HOST_DOMAIN"/{print $4}' <<< "$JSON") || VMESS_HOST_DOMAIN=$(awk  -F '"' '/"VMESS_HOST_DOMAIN"/{print $4}' <<< "$JSON")
+  [ -s ${WORK_DIR}/conf/*_${NODE_TAG[6]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[6]}_inbounds.json) && NODE_NAME[17]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[6]}.*/\1/p" <<< "$JSON") && PORT_VMESS_WS=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && UUID[17]=$(awk -F '"' '/"uuid"/{print $4}' <<< "$JSON") && VMESS_WS_PATH=$(sed -n 's#.*"path":"/\(.*\)",#\1#p' <<< "$JSON") && WS_SERVER_IP[17]=$(awk -F '"' '/"WS_SERVER_IP_SHOW"/{print $4}' <<< "$JSON") && CDN[17]=$(awk -F '"' '/"CDN"/{print $4}' <<< "$JSON") && CDN_PORT[17]=$(awk -F '"' '/"CDN_PORT"/{print $4}' <<< "$JSON") && [ "$IS_ARGO" = 'is_argo' ] && ARGO_DOMAIN=$(awk -F '"' '/"VMESS_HOST_DOMAIN"/{print $4}' <<< "$JSON") || VMESS_HOST_DOMAIN=$(awk -F '"' '/"VMESS_HOST_DOMAIN"/{print $4}' <<< "$JSON")
 #### vmess 从原来的 notls 改为 tls 才能通，这个判断保留至 2027年2月28日
   [ -n "$PORT_VMESS_WS" ] && [ "$CDN_PORT[17]" = '80' ] && CDN_PORT[17]='443'
 
   # 获取 vless + ws + tls key-value
-  [ -s ${WORK_DIR}/conf/*_${NODE_TAG[7]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[7]}_inbounds.json) && NODE_NAME[18]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[7]}.*/\1/p" <<< "$JSON") && PORT_VLESS_WS=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && UUID[18]=$(awk -F '"' '/"uuid"/{print $4}' <<< "$JSON") && VLESS_WS_PATH=$(sed -n 's#.*"path":"/\(.*\)",#\1#p' <<< "$JSON") && WS_SERVER_IP[18]=$(awk  -F '"' '/"WS_SERVER_IP_SHOW"/{print $4}' <<< "$JSON") && CDN[18]=$(awk  -F '"' '/"CDN"/{print $4}' <<< "$JSON") && [ "$IS_ARGO" = 'is_argo' ] && CDN_PORT[18]=$(awk  -F '"' '/"CDN_PORT"/{print $4}' <<< "$JSON") && ARGO_DOMAIN=$(awk -F '"' '/"server_name"/{print $4}' <<< "$JSON") || VLESS_HOST_DOMAIN=$(awk -F '"' '/"server_name"/{print $4}' <<< "$JSON")
+  [ -s ${WORK_DIR}/conf/*_${NODE_TAG[7]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[7]}_inbounds.json) && NODE_NAME[18]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[7]}.*/\1/p" <<< "$JSON") && PORT_VLESS_WS=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && UUID[18]=$(awk -F '"' '/"uuid"/{print $4}' <<< "$JSON") && VLESS_WS_PATH=$(sed -n 's#.*"path":"/\(.*\)",#\1#p' <<< "$JSON") && WS_SERVER_IP[18]=$(awk -F '"' '/"WS_SERVER_IP_SHOW"/{print $4}' <<< "$JSON") && CDN[18]=$(awk -F '"' '/"CDN"/{print $4}' <<< "$JSON") && [ "$IS_ARGO" = 'is_argo' ] && CDN_PORT[18]=$(awk -F '"' '/"CDN_PORT"/{print $4}' <<< "$JSON") && ARGO_DOMAIN=$(awk -F '"' '/"server_name"/{print $4}' <<< "$JSON") || VLESS_HOST_DOMAIN=$(awk -F '"' '/"server_name"/{print $4}' <<< "$JSON")
 
   # 获取 H2 + Reality key-value
   [ -s ${WORK_DIR}/conf/*_${NODE_TAG[8]}_inbounds.json ] && local JSON=$(cat ${WORK_DIR}/conf/*_${NODE_TAG[8]}_inbounds.json) && NODE_NAME[19]=$(sed -n "s/.*\"tag\":\"\(.*\) ${NODE_TAG[8]}.*/\1/p" <<< "$JSON") && PORT_H2_REALITY=$(sed -n 's/.*"listen_port":\([0-9]\+\),/\1/gp' <<< "$JSON") && UUID[19]=$(awk -F '"' '/"uuid"/{print $4}' <<< "$JSON") && REALITY_PRIVATE[19]=$(awk -F '"' '/"private_key"/{print $4}' <<< "$JSON") && REALITY_PUBLIC[19]=$(awk -F '"' '/"public_key"/{print $4}' <<< "$JSON")
@@ -6023,13 +6076,12 @@ fetch_quicktunnel_domain() {
 # 确保临时隧道已运行并取得当前域名。已运行的隧道直接复用域名，避免重复探测和启停。
 ensure_quicktunnel_domain() {
   [ "$IS_INSTALL" != 'dynamic_template' ] || return 0
-  [ -s "${ARGO_DAEMON_FILE}" ] && grep -q '\--url' "${ARGO_DAEMON_FILE}" 2>/dev/null || return 0
+  [ -s "${ARGO_DAEMON_FILE}" ] && grep -qe '--url' "${ARGO_DAEMON_FILE}" 2>/dev/null || return 0
   [ "$ARGO_RUNNING" = 'true' ] && [ -n "$ARGO_DOMAIN" ] && return 0
 
   if [ "$ARGO_RUNNING" != 'true' ]; then
     cmd_systemctl enable argo
-    sleep 2
-    if service_is_active argo; then
+    if wait_service_active argo 15; then
       ARGO_RUNNING=true
       STATUS[1]=$(text 28)
     else
@@ -6107,8 +6159,8 @@ install_sing-box() {
   # 系统启动 sing-box 服务
   cmd_systemctl enable sing-box
 
-  # 等待服务启动
-  sleep 2
+  # 等待服务真正 running（避免 activating auto-restart 阶段被误判为启动失败）
+  wait_service_active sing-box 10
 
   # 处理防火墙相关端口
   sync_firewall_rules
@@ -6124,7 +6176,7 @@ install_sing-box() {
       dynamic_install_reason="$(text 206)"
       rollback_dynamic_subscription_on_install
       cmd_systemctl restart sing-box
-      if cmd_systemctl status sing-box &>/dev/null; then
+      if wait_service_active sing-box 10; then
         STATUS[0]=$(text 28)
         info "\n Sing-box $(text 28) $(text 37) \n"
       else
@@ -6151,7 +6203,8 @@ install_sing-box() {
   if [ -s ${ARGO_DAEMON_FILE} ]; then
     cmd_systemctl enable argo
 
-    sleep 2
+    # 等待服务真正 running（cloudflared 首次连 edge 较慢，auto-restart 期间 is-active 为假）
+    wait_service_active argo 15
 
     # 检查 Argo 服务是否成功启动
     if cmd_systemctl status argo &>/dev/null; then
@@ -6160,15 +6213,15 @@ install_sing-box() {
       info "\n Argo $(text 28) $(text 37) \n"
     else
       STATUS[1]=$(text 27)
-      warning "\n Argo $(text 27) $(text 38) \n"
+      warning "\n Argo $(text 28) $(text 38) \n"
       # 如果启动失败，再尝试重启一次。
       cmd_systemctl restart argo
-      if cmd_systemctl status argo &>/dev/null; then
+      if wait_service_active argo 15; then
         ARGO_RUNNING=true
         STATUS[1]=$(text 28)
         info "\n Argo $(text 28) $(text 37) \n"
       else
-        error "\n Argo $(text 27) $(text 38) \n"
+        error "\n Argo $(text 28) $(text 38) \n"
       fi
     fi
   fi
@@ -6240,7 +6293,7 @@ export_list() {
   local SB_CLASH_NODE_IDS='0 1 2 3 4 5 6 7 8 9 10 12'
   _sb_reorder_chunks() {
     local input="$1" mode="$2" node_ids="$3" chunk='' line
-    local -a chunks=() reordered=() format_nodes=() format_order=()
+    local -a chunks=() format_nodes=() format_order=()
     local sb_node_idx sb_pos
     for sb_node_idx in "${SB_ENABLED_NODES[@]}"; do
       [[ " $node_ids " == *" $sb_node_idx "* ]] && format_nodes+=("$sb_node_idx")
@@ -6296,9 +6349,8 @@ export_list() {
       for sb_pos in "${!format_nodes[@]}"; do
         [ "${format_nodes[sb_pos]}" -eq "$sb_node_idx" ] && break
       done
-      reordered+=("${chunks[sb_pos]}")
+      printf '%s' "${chunks[sb_pos]}"
     done
-    for chunk in "${reordered[@]}"; do printf '%s' "$chunk"; done
   }
 
   # 动态模板模式（IS_INSTALL=dynamic_template）：复用整套渲染逻辑，但把三件套
@@ -6423,7 +6475,9 @@ export_list() {
 "
   if [ -n "$PORT_VMESS_WS" ]; then
     local VMESS_CDN_PORT=${CDN_PORT[17]:-443}
-    local VMESS_CDN_SERVER=$(format_uri_host "${CDN[17]}")
+    # Clash 的 server 字段必须是纯地址（不带 []）：YAML 会把 [x] 解析成数组，mihomo 的
+    # net.JoinHostPort 也会对含 : 的 host 再包一层 [] 导致拨号失败；[] 仅用于 URI host。
+    local VMESS_CDN_SERVER="${CDN[17]}"
     if [ "$IS_ARGO" = 'is_argo' ]; then
       local CLASH_VMESS_WS="- {name: \"${NODE_NAME[17]} ${NODE_TAG[6]}\", type: vmess, server: ${VMESS_CDN_SERVER}, port: ${VMESS_CDN_PORT}, uuid: ${UUID[17]}, udp: true, tls: true, servername: $ARGO_DOMAIN, alterId: 0, cipher: aes-128-gcm, network: ws, ws-opts: { path: \"/$VMESS_WS_PATH\", headers: {Host: $ARGO_DOMAIN} }, smux: { enabled: true, protocol: 'h2mux', padding: true, max-connections: '8', min-streams: '16', statistic: true, only-tcp: false }, brutal-opts: { enabled: ${IS_BRUTAL}, up: '1000 Mbps', down: '1000 Mbps' } }" &&
       local CLASH_SUBSCRIBE+="
@@ -6445,7 +6499,8 @@ export_list() {
 
   if [ -n "$PORT_VLESS_WS" ]; then
     local VLESS_CDN_PORT=${CDN_PORT[18]:-443}
-    local VLESS_CDN_SERVER=$(format_uri_host "${CDN[18]}")
+    # 同上：Clash server 纯地址，不带 []
+    local VLESS_CDN_SERVER="${CDN[18]}"
      if [ "$IS_ARGO" = 'is_argo' ]; then
       local CLASH_VLESS_WS="- {name: \"${NODE_NAME[18]} ${NODE_TAG[7]}\", type: vless, server: ${VLESS_CDN_SERVER}, port: ${VLESS_CDN_PORT}, uuid: ${UUID[18]}, udp: true, tls: true, servername: $ARGO_DOMAIN, network: ws, skip-cert-verify: false, ws-opts: { path: \"/$VLESS_WS_PATH\", headers: {Host: $ARGO_DOMAIN}, max-early-data: 2560, early-data-header-name: Sec-WebSocket-Protocol }, smux: { enabled: true, protocol: 'h2mux', padding: true, max-connections: '8', min-streams: '16', statistic: true, only-tcp: false }, brutal-opts: { enabled: ${IS_BRUTAL}, up: '1000 Mbps', down: '1000 Mbps' } }" &&
       local CLASH_SUBSCRIBE+="
@@ -6485,7 +6540,9 @@ export_list() {
   $CLASH_SNELL
 "
 
-  echo -n $'proxies:\n'"$(_sb_reorder_chunks "${CLASH_SUBSCRIBE#proxies:}" clash "$SB_CLASH_NODE_IDS")" | sed -E '/^[ ]*#|^--/d' | sed '/^$/d' > ${SUB_OUT_DIR}/proxies
+  # 排序结果同时供订阅文件与 list 展示复用，避免同一格式重复切块排序
+  local SB_CLASH_SORTED=$(_sb_reorder_chunks "${CLASH_SUBSCRIBE#proxies:}" clash "$SB_CLASH_NODE_IDS")
+  echo -n $'proxies:\n'"$SB_CLASH_SORTED" | sed -E '/^[ ]*#|^--/d; /^$/d' > ${SUB_OUT_DIR}/proxies
 
   # 后台生成 clash 订阅配置文件
   {
@@ -6634,7 +6691,8 @@ http3://$(echo -n "${UUID[22]}:${UUID[22]}@${SERVER_IP_2}:${PORT_NAIVE}" | base6
   [ -n "$PORT_SNELL" ] && local SHADOWROCKET_SUBSCRIBE+="
 snell://$(echo -n "chacha20-ietf-poly1305:${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}" | base64 -w0)?version=6&mode=default&reuse=1&udp=1#${NODE_NAME[23]// /%20}%20${NODE_TAG[12]}
 "
-  echo -n "$(_sb_reorder_chunks "$SHADOWROCKET_SUBSCRIBE" shadowrocket "$SB_ALL_NODE_IDS")" | sed -E '/^[ ]*#|^--/d' | sed '/^$/d' | base64 -w0 > ${SUB_OUT_DIR}/shadowrocket
+  local SB_SHADOWROCKET_SORTED=$(_sb_reorder_chunks "$SHADOWROCKET_SUBSCRIBE" shadowrocket "$SB_ALL_NODE_IDS")
+  echo -n "$SB_SHADOWROCKET_SORTED" | sed -E '/^[ ]*#|^--/d; /^$/d' | base64 -w0 > ${SUB_OUT_DIR}/shadowrocket
 
   # 生成 V2rayN 订阅文件
   [ -n "$PORT_XTLS_REALITY" ] && local V2RAYN_SUBSCRIBE+="
@@ -6732,7 +6790,8 @@ v2rayn://naive/$(echo -n "{\"ConfigType\":12,\"CoreType\":24,\"ConfigVersion\":4
 ----------------------------
 v2rayn://snell/$(echo -n "{\"ConfigType\":13,\"CoreType\":24,\"ConfigVersion\":4,\"Remarks\":\"${NODE_NAME[23]} ${NODE_TAG[12]}\",\"CustomOutboundObj\":{\"type\":\"snell\",\"tag\":\"${NODE_NAME[23]} ${NODE_TAG[12]}\",\"server\":\"${SERVER_IP}\",\"server_port\":${PORT_SNELL},\"version\":6,\"psk\":\"${UUID[23]}\",\"mode\":\"default\",\"reuse\":true}}" | base64 -w0 | tr '+/' '-_' | tr -d '=')"
 
-  echo -n "$(_sb_reorder_chunks "$V2RAYN_SUBSCRIBE" v2rayn "$SB_ALL_NODE_IDS")" | sed '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/d' | sed -E '/^[ ]*#|^[ ]+|^\{|^\}/d' | sed '/^$/d' | base64 -w0 > ${SUB_OUT_DIR}/v2rayn
+  local SB_V2RAYN_SORTED=$(_sb_reorder_chunks "$V2RAYN_SUBSCRIBE" v2rayn "$SB_ALL_NODE_IDS")
+  echo -n "$SB_V2RAYN_SORTED" | sed -E '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/d; /^[ ]*#|^[ ]+|^\{|^\}/d; /^$/d' | base64 -w0 > ${SUB_OUT_DIR}/v2rayn
 
   # 生成 Throne 订阅文件
   [ -n "$PORT_XTLS_REALITY" ] && local THRONE_SUBSCRIBE+="
@@ -6831,7 +6890,8 @@ naive+quic://${UUID[22]}:${UUID[22]}@${SERVER_IP_1}:${PORT_NAIVE}?congestion_con
 ----------------------------
 snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#${NODE_NAME[23]// /%20}%20${NODE_TAG[12]}"
 
-  echo -n "$(_sb_reorder_chunks "$THRONE_SUBSCRIBE" throne "$SB_ALL_NODE_IDS")" | sed -E '/^[ ]*#|^--/d' | sed '/^$/d' | base64 -w0 > ${SUB_OUT_DIR}/throne
+  local SB_THRONE_SORTED=$(_sb_reorder_chunks "$THRONE_SUBSCRIBE" throne "$SB_ALL_NODE_IDS")
+  echo -n "$SB_THRONE_SORTED" | sed -E '/^[ ]*#|^--/d; /^$/d' | base64 -w0 > ${SUB_OUT_DIR}/throne
 
   # 生成 Sing-box 订阅文件
   local -a SB_OUTBOUND_CHUNK=() SB_NODE_CHUNK=()
@@ -6875,7 +6935,8 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
 
   if [ -n "$PORT_VMESS_WS" ]; then
     local VMESS_CDN_PORT=${CDN_PORT[17]:-443}
-    local VMESS_CDN_HOST=$(format_uri_host "${CDN[17]}")
+    # sing-box JSON 的 server 字段同样是纯地址（Go 拨号对含 [] 的 host 会双重方括号），不带 []
+    local VMESS_CDN_HOST="${CDN[17]}"
      if [ "$IS_ARGO" = 'is_argo' ]; then
       SB_OUTBOUND_CHUNK[6]+=" { \"type\": \"vmess\", \"tag\": \"${NODE_NAME[17]} ${NODE_TAG[6]}\", \"server\":\"${VMESS_CDN_HOST}\", \"server_port\":${VMESS_CDN_PORT}, \"uuid\": \"${UUID[17]}\", \"security\": \"aes-128-gcm\", \"tls\": { \"enabled\": true, \"server_name\": \"$ARGO_DOMAIN\", \"insecure\": false, \"utls\": { \"enabled\": true, \"fingerprint\": \"${FINGER_PRINT}\" } }, \"transport\": { \"type\":\"ws\", \"path\":\"/$VMESS_WS_PATH\", \"headers\": { \"Host\": \"$ARGO_DOMAIN\" } }, \"multiplex\": { \"enabled\":true, \"protocol\":\"h2mux\", \"max_streams\":16, \"padding\": true, \"brutal\":{ \"enabled\":${IS_BRUTAL}, \"up_mbps\":1000, \"down_mbps\":1000 } } },"
       [ "$ARGO_TYPE" = 'is_token_argo' ] && [ -z "$PROMPT" ] && local PROMPT="
@@ -6893,8 +6954,9 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
 
   if [ -n "$PORT_VLESS_WS" ]; then
     local VLESS_CDN_PORT=${CDN_PORT[18]:-443}
-    local VLESS_CDN_HOST=$(format_uri_host "${CDN[18]}")
-    if [ "$IS_ARGO" = 'is_argo' ]; then
+    # 同上：sing-box JSON server 纯地址
+    local VLESS_CDN_HOST="${CDN[18]}"
+     if [ "$IS_ARGO" = 'is_argo' ]; then
       SB_OUTBOUND_CHUNK[7]+=" { \"type\": \"vless\", \"tag\": \"${NODE_NAME[18]} ${NODE_TAG[7]}\", \"server\":\"${VLESS_CDN_HOST}\", \"server_port\":${VLESS_CDN_PORT}, \"uuid\": \"${UUID[18]}\", \"tls\": { \"enabled\":true, \"server_name\":\"$ARGO_DOMAIN\", \"insecure\": false, \"utls\": { \"enabled\":true, \"fingerprint\":\"${FINGER_PRINT}\" } }, \"transport\": { \"type\":\"ws\", \"path\":\"/$VLESS_WS_PATH\", \"headers\": { \"Host\": \"$ARGO_DOMAIN\" }, \"max_early_data\":2560, \"early_data_header_name\":\"Sec-WebSocket-Protocol\" }, \"multiplex\": { \"enabled\":true, \"protocol\":\"h2mux\", \"max_streams\":16, \"padding\": true, \"brutal\":{ \"enabled\":${IS_BRUTAL}, \"up_mbps\":1000, \"down_mbps\":1000 } } },"
       [ "$ARGO_TYPE" = 'is_token_argo' ] && [ -z "$PROMPT" ] && local PROMPT="
   # $(text 94)"
@@ -6993,13 +7055,9 @@ $(text 82) 2:
 $(${WORK_DIR}/qrencode "$QR_SUBSCRIBE_2")
 EOF
 
-  # list 展示的节点列表与订阅文件保持同一排序：复用 _sb_reorder_chunks，
-  # 避免订阅已按端口升序、但 sb -n 仍显示安装时的固定次序。
-  local LIST_V2RAYN LIST_SHADOWROCKET LIST_CLASH LIST_THRONE
-  LIST_V2RAYN=$(_sb_reorder_chunks "$V2RAYN_SUBSCRIBE" v2rayn "$SB_ALL_NODE_IDS")
-  LIST_SHADOWROCKET=$(_sb_reorder_chunks "$SHADOWROCKET_SUBSCRIBE" shadowrocket "$SB_ALL_NODE_IDS")
-  LIST_CLASH=$(_sb_reorder_chunks "${CLASH_SUBSCRIBE#proxies:}" clash "$SB_CLASH_NODE_IDS")
-  LIST_THRONE=$(_sb_reorder_chunks "$THRONE_SUBSCRIBE" throne "$SB_ALL_NODE_IDS")
+  # list 展示与订阅文件共用同一份排序结果，避免二次切块排序
+  local LIST_V2RAYN="$SB_V2RAYN_SORTED" LIST_SHADOWROCKET="$SB_SHADOWROCKET_SORTED"
+  local LIST_CLASH="$SB_CLASH_SORTED" LIST_THRONE="$SB_THRONE_SORTED"
 
   # 生成配置文件
   EXPORT_LIST_FILE="*******************************************
@@ -7664,7 +7722,7 @@ version() {
       cmd_systemctl disable argo
       chmod +x $TEMP_DIR/cloudflared && mv $TEMP_DIR/cloudflared ${WORK_DIR}/cloudflared
       cmd_systemctl enable argo
-      cmd_systemctl status argo &>/dev/null && info " Argo $(text 28) $(text 37)" || error " Argo $(text 28) $(text 38) "
+      wait_service_active argo 15 && info " Argo $(text 28) $(text 37)" || error " Argo $(text 28) $(text 38) "
     else
       local APP=Argo && error "\n $(text 195) "
     fi
@@ -7720,10 +7778,9 @@ version() {
     # 安装新版本
     chmod +x $TEMP_DIR/sing-box-$ONLINE-linux-$SING_BOX_ARCH/sing-box && mv $TEMP_DIR/sing-box-$ONLINE-linux-$SING_BOX_ARCH/sing-box ${WORK_DIR}/sing-box
     cmd_systemctl enable sing-box
-    sleep 2
 
-    # 检查新版本是否成功运行
-    if cmd_systemctl status sing-box &>/dev/null; then
+    # 检查新版本是否成功运行（等待真正 running，避免 auto-restart 窗口误判）
+    if wait_service_active sing-box 10; then
       # 新版本运行成功，删除备份
       rm -f ${WORK_DIR}/sing-box.bak ${WORK_DIR}/conf/*.bak
       info "\n $(text 103) \n"
@@ -7733,14 +7790,13 @@ version() {
       mv ${WORK_DIR}/sing-box.bak ${WORK_DIR}/sing-box
       rm -f ${WORK_DIR}/conf/*.bak
       cmd_systemctl enable sing-box
-      sleep 2
 
-      cmd_systemctl status sing-box &>/dev/null && info "\n $(text 105) \n" || error "\n $(text 106) \n"
+      wait_service_active sing-box 10 && info "\n $(text 105) \n" || error "\n $(text 106) \n"
     fi
   fi
 
   # 全部升级完成后统一处理：仅当升级过 Argo 且当前是临时隧道（--url）时，重启后隧道域名会变化，需重新获取并刷新节点信息；未升级 Argo 或为固定隧道（Token / Json）时域名不变，无需处理
-  if [ "${UPDATE[0],,}" = 'y' ] && grep -qs '\--url' ${ARGO_DAEMON_FILE} && cmd_systemctl status argo &>/dev/null; then
+  if [ "${UPDATE[0],,}" = 'y' ] && grep -qse '--url' ${ARGO_DAEMON_FILE} && cmd_systemctl status argo &>/dev/null; then
     fetch_quicktunnel_domain
     export_list
   fi
@@ -7771,8 +7827,7 @@ menu_setting() {
     } ||
     ACTION[2]() {
       cmd_systemctl enable sing-box
-      sleep 2
-      cmd_systemctl status sing-box &>/dev/null && info "\n Sing-box $(text 28) $(text 37) \n" || error "\n Sing-box $(text 28) $(text 38) \n"
+      wait_service_active sing-box 10 && info "\n Sing-box $(text 28) $(text 37) \n" || error "\n Sing-box $(text 28) $(text 38) \n"
     }
 
     [ "${STATUS[1]}" = "$(text 28)" ] &&
@@ -7782,9 +7837,9 @@ menu_setting() {
     } ||
     ACTION[3]() {
       cmd_systemctl enable argo
-      sleep 2
-      cmd_systemctl status argo &>/dev/null &&  info "\n Argo $(text 28) $(text 37) \n" || error "\n Argo $(text 28) $(text 38) \n"
-      grep -qs '\--url' ${ARGO_DAEMON_FILE} && fetch_quicktunnel_domain && export_list
+      # cloudflared 首次连 edge 较慢，给足等待时间
+      wait_service_active argo 15 &&  info "\n Argo $(text 28) $(text 37) \n" || error "\n Argo $(text 28) $(text 38) \n"
+      grep -qse '--url' ${ARGO_DAEMON_FILE} && fetch_quicktunnel_domain && export_list
     }
 
     ACTION[4]() { change_argo; exit; }
@@ -8018,8 +8073,7 @@ for z in ${!ALL_PARAMETER[@]}; do
         cmd_systemctl status sing-box &>/dev/null && error "\n Sing-box $(text 27) $(text 38) \n" || info "\n Sing-box $(text 27) $(text 37) \n"
       elif [ "${STATUS[0]}" = "$(text 27)" ]; then
         cmd_systemctl enable sing-box
-        sleep 2
-        cmd_systemctl status sing-box &>/dev/null && info "\n Sing-box $(text 28) $(text 37) \n" || error "\n Sing-box $(text 28) $(text 38) \n"
+        wait_service_active sing-box 10 && info "\n Sing-box $(text 28) $(text 37) \n" || error "\n Sing-box $(text 28) $(text 38) \n"
       fi
       exit 0
       ;;
@@ -8032,9 +8086,8 @@ for z in ${!ALL_PARAMETER[@]}; do
         cmd_systemctl status argo &>/dev/null && error "\n Argo $(text 27) $(text 38) \n" || info "\n Argo $(text 27) $(text 37) \n"
       elif [ "${STATUS[1]}" = "$(text 27)" ]; then
         cmd_systemctl enable argo
-        sleep 2
-        cmd_systemctl status argo &>/dev/null && info "\n Argo $(text 28) $(text 37) \n" || error "\n Argo $(text 28) $(text 38) \n"
-        grep -qs '\--url' ${ARGO_DAEMON_FILE} && fetch_quicktunnel_domain && export_list
+        wait_service_active argo 15 && info "\n Argo $(text 28) $(text 37) \n" || error "\n Argo $(text 28) $(text 38) \n"
+        grep -qse '--url' ${ARGO_DAEMON_FILE} && fetch_quicktunnel_domain && export_list
       fi
       exit 0
       ;;
