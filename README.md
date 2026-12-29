@@ -42,8 +42,7 @@ function main(config) {
 }
 ```
 
-## 2. Clash.app (Hako)
-
+## 2. Clash.app
 ```js
 // Hako 专用：naive 只留 quic / congestion-controller / ca / sni / udp / udp-over-tcp(-version) …
 function main(config) {
